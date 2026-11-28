@@ -18,7 +18,9 @@ from dataclasses import dataclass
 UNKNOWN_LABEL = "unknown"
 
 DEFAULT_NEED = 5
-DEFAULT_COOLDOWN_S = 120.0
+# Prototype default: longer than a typical door chat, short enough to retune.
+# Same value for known and unknown; a different identity can still fire.
+DEFAULT_COOLDOWN_S = 1800.0
 DEFAULT_UNKNOWN_HOLD_S = 10.0
 DEFAULT_VOICE_WAIT_S = 30.0
 DEFAULT_DROPOUT_S = 1.0

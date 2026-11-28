@@ -41,7 +41,8 @@ Door camera / video file
                 └─ nobody speaks ────► visitor_unknown
 
    If the face becomes known during the wait, the face wins and the mic closes.
-   One event, then cooldown (default 120s) until that face has left.
+   One event, then cooldown (default 1800s / 30 min) for that identity until
+   that face has left. A different known person can still fire during cooldown.
    POST /api/v1/events   +   optional local JPEG snapshot
 ```
 
@@ -159,7 +160,9 @@ On a slow CPU, raise `--skip` before lowering accuracy anywhere else.
 | `--voice-collection visitor_voices` | Qdrant collection of enrolled voice vectors |
 | `--voice-threshold 0.25` | Cosine cutoff on the Qdrant search score |
 | `--speech-rms 0.02` | Mic energy that counts as speech starting |
-| `--cooldown 120` | Seconds before the same identity fires again |
+| `--cooldown 1800` | Seconds before the same identity fires again (30 min default) |
 | `--skip N` | Process every Nth frame if CPU is slow |
+| `--ui` | Browser operator UI (display only; does not change recognition) |
+| `--ui-port` | Port for `--ui` (default 8765) |
 | `--no-preview` | Headless |
 | `--no-snapshot` | Don't write visitor JPEGs |

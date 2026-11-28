@@ -8,6 +8,7 @@ held, then the mic gets one chance to name them, and one visitor event is posted
   python workers/face_worker.py --cam 0 --patient-id 1
   python workers/face_worker.py --source path/to/clip.mp4 --no-preview
   python workers/face_worker.py --cam 0 --no-post   # local log only
+  python workers/face_worker.py --cam 0 --no-post --ui   # browser operator UI
 
 Gallery comes from Qdrant (--from-qdrant), a local .pkl
 (scripts/enroll_faces.py), or, with --gallery-url, the FMN backend.
@@ -32,6 +33,7 @@ if str(ROOT) not in sys.path:
 from face_cv.camera import enumerate_named_cameras, open_camera, resolve_camera_index
 from face_cv.fmn_client import DEFAULT_BASE_URL, FmnClientError, post_event
 from face_cv.mic import Ear, SpeechMatched, SpeechStarted
+from face_cv.operator_ui import DEFAULT_UI_PORT, OperatorBoard
 from face_cv.speech import write_wav
 from face_cv.gallery_sync import GallerySyncError, cache_path, fetch_visitor_gallery
 from face_cv.speakers import DEFAULT_SPEAKER_THRESHOLD, VOICE_COLLECTION
@@ -233,10 +235,13 @@ def _publish_visit(
     ear: Ear,
     log: logging.Logger,
     flash_until: float,
+    board: OperatorBoard | None = None,
 ) -> float:
     if step.start_listen:
         log.info("face unknown long enough; opening microphone")
         ear.start()
+        if board is not None:
+            board.set_mic(True)
     if step.event is not None:
         event = step.event
         event_type = "visitor_recognized" if event.known else "visitor_unknown"
@@ -257,7 +262,15 @@ def _publish_visit(
             )
             cv2.imwrite(str(shot), frame)
             log.info("snapshot saved: %s", shot)
-        if post_enabled and args.patient_id:
+        post_status = "disabled"
+        post_detail = ""
+        if not post_enabled:
+            post_status = "disabled"
+            post_detail = "--no-post"
+        elif not args.patient_id:
+            post_status = "skipped"
+            post_detail = "missing --patient-id"
+        else:
             try:
                 posted = post_event(
                     api_url,
@@ -268,11 +281,27 @@ def _publish_visit(
                     source="door_cam",
                 )
                 log.info("POST %s ok id=%s", event_type, posted.get("id", "?"))
+                post_status = "ok"
+                post_detail = f"id={posted.get('id', '?')}"
             except FmnClientError as e:
                 log.warning("POST %s failed: %s", event_type, e)
+                post_status = "failed"
+                post_detail = str(e)
+        if board is not None:
+            board.note_event(
+                name=event.name,
+                known=event.known,
+                via=event.via,
+                confidence=event.confidence,
+                post_status=post_status,
+                post_detail=post_detail,
+                cooldown_s=args.cooldown,
+            )
         flash_until = now_s + 2.0
     if step.stop_listen:
         ear.stop()
+        if board is not None:
+            board.set_mic(False)
     return flash_until
 
 
@@ -430,7 +459,11 @@ def parse_args() -> argparse.Namespace:
         "--cooldown",
         type=float,
         default=DEFAULT_COOLDOWN_S,
-        help="Seconds before the same identity can fire again",
+        help=(
+            "Seconds before the same identity (known or unknown) can fire again "
+            f"(default {DEFAULT_COOLDOWN_S:.0f} = 30 min). A different person "
+            "can still alert during that window."
+        ),
     )
     p.add_argument(
         "--unknown-hold",
@@ -480,6 +513,18 @@ def parse_args() -> argparse.Namespace:
         help="Process every Nth frame (raise if CPU FPS is low)",
     )
     p.add_argument("--no-preview", action="store_true", help="Headless (log only)")
+    p.add_argument(
+        "--ui",
+        action="store_true",
+        help="Open a browser operator UI (display only). Replaces the OpenCV "
+        "window unless you also want logs-only via --no-preview.",
+    )
+    p.add_argument(
+        "--ui-port",
+        type=int,
+        default=DEFAULT_UI_PORT,
+        help=f"Local port for --ui (default {DEFAULT_UI_PORT})",
+    )
     p.add_argument(
         "--no-snapshot",
         action="store_true",
@@ -578,10 +623,17 @@ def main() -> int:
         log.info("camera %s (%s) %sx%s", source, cam_label, got_w, got_h)
 
     skip = max(int(args.skip), 1)
+    # --ui is display-only; keep the OpenCV window off so the browser is the UI.
+    cv_preview = not args.no_preview and not args.ui
+    board: OperatorBoard | None = None
+    if args.ui:
+        board = OperatorBoard(port=args.ui_port)
+        board.start(open_browser=True, log=log)
+
     log.info(
         "start source=%s patient_id=%s people=%d threshold=%.3f need=%s "
         "cooldown=%.0fs unknown_hold=%.0fs voice_wait=%.0fs voice=%s "
-        "detector=%s skip=%s preview=%s api_url=%s",
+        "detector=%s skip=%s preview=%s ui=%s api_url=%s",
         source,
         args.patient_id or "(none)",
         len(gallery),
@@ -593,7 +645,8 @@ def main() -> int:
         not args.no_voice,
         args.detector,
         skip,
-        not args.no_preview,
+        cv_preview,
+        board.url if board else "off",
         api_url or "(disabled)",
     )
     log.info("enrolled: %s", ", ".join(sorted(gallery)))
@@ -639,6 +692,7 @@ def main() -> int:
                 post_enabled=post_enabled,
                 ear=ear,
                 log=log,
+                board=board,
             )
             flash_until = _publish_visit(decider.push(name, score, now), flash_until=flash_until, **publish)
             flash_until = _publish_visit(
@@ -648,15 +702,37 @@ def main() -> int:
             )
             flash_until = _publish_visit(decider.tick(now), flash_until=flash_until, **publish)
 
-            if not args.no_preview:
+            status = _status_line(decider, name=name, now_s=now)
+            event_flash = now < flash_until
+            if board is not None:
+                board.update_frame(
+                    frame,
+                    box=box,
+                    name=name,
+                    score=score,
+                    phase=decider.phase,
+                    status=status,
+                    streak=decider.consecutive_hits,
+                    need=decider.need,
+                    unknown_hold_s=decider.unknown_hold_s,
+                    unknown_elapsed_s=decider.unknown_elapsed(now),
+                    voice_wait_s=decider.voice_wait_s,
+                    listen_elapsed_s=decider.listen_elapsed(now),
+                    fps=fps_ema,
+                    event_flash=event_flash,
+                    post_enabled=post_enabled,
+                    patient_id=args.patient_id,
+                )
+
+            if cv_preview:
                 vis = _draw_overlay(
                     frame,
                     box=box,
                     name=name,
                     score=score,
-                    status=_status_line(decider, name=name, now_s=now),
+                    status=status,
                     fps=fps_ema,
-                    event=now < flash_until,
+                    event=event_flash,
                 )
                 cv2.imshow("ForgetMeNot face worker", vis)
                 key = cv2.waitKey(1) & 0xFF
@@ -670,7 +746,9 @@ def main() -> int:
     finally:
         ear.stop()
         cap.release()
-        if not args.no_preview:
+        if board is not None:
+            board.stop()
+        if cv_preview:
             cv2.destroyAllWindows()
 
     elapsed = time.perf_counter() - t0

@@ -180,6 +180,9 @@ python workers/face_worker.py --source path/to/clip.mp4 --no-preview --api-url h
 
 # local only, no POST
 python workers/face_worker.py --no-post
+
+# same, with browser operator UI (phase / event / POST / cooldown)
+python workers/face_worker.py --cam 0 --no-post --ui
 ```
 
 On an event you should see `POST visitor_recognized ok id=...` in the log. Mock
@@ -244,11 +247,13 @@ touching the frame loop:
 | `--detector` | `mtcnn` / `haar` | **Must match enrollment** |
 | `--threshold` | `0.675` | Match cutoff (default comes from the gallery) |
 | `--need` | `5` | Consecutive frames on one identity before firing |
-| `--cooldown` | `120` | Seconds before the same identity fires again |
+| `--cooldown` | `1800` | Seconds before the same identity (known or unknown) fires again (30 min). Different people still alert. |
 | `--source` | `clip.mp4` | Offline demo |
 | `--cam` | auto USB/JLC | Webcam index (`1` = USB 2.0 Camera on this PC) |
 | `--skip` | `3` | Every Nth frame (help slow CPUs) |
 | `--no-preview` | | Headless |
+| `--ui` | | Browser operator UI (phase, event, POST, cooldown) |
+| `--ui-port` | `8765` | Port for `--ui` |
 | `--no-snapshot` | | Don't write visitor JPEGs |
 
 Logs, face snapshots, and voice clips land in `data/live_logs/`.

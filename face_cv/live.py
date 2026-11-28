@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from .pipeline import UNKNOWN_LABEL
 
 DEFAULT_NEED = 5
-DEFAULT_COOLDOWN_S = 120.0
+DEFAULT_COOLDOWN_S = 1800.0
 
 
 @dataclass
